@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Banking test page</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 50rem; margin: 2rem auto; padding: 0 1rem; }
+      form { margin-bottom: 1rem; }
+      table { border-collapse: collapse; width: 100%; margin-bottom: 2rem; }
+      th, td { border: 1px solid #ccc; padding: 0.3rem 0.6rem; text-align: left; }
+      td.amount { text-align: right; font-variant-numeric: tabular-nums; }
+      tr.rejected { background: #fde8e8; color: #222; }
+      #message { min-height: 1.5rem; font-weight: bold; }
+    </style>
+  </head>
+  <body>
+    <h1>Banking test page</h1>
+
+    <form id="balances-form">
+      <label>1. Account balances CSV <input type="file" name="file" accept=".csv" required /></label>
+      <button>Load balances</button>
+    </form>
+
+    <form id="transfers-form">
+      <label>2. Transfers CSV <input type="file" name="file" accept=".csv" required /></label>
+      <button>Process transfers</button>
+    </form>
+
+    <p id="message" role="status"></p>
+
+    <h2>Transfer results</h2>
+    <table>
+      <thead>
+        <tr><th>Line</th><th>From</th><th>To</th><th>Amount</th><th>Status</th><th>Reason</th></tr>
+      </thead>
+      <tbody id="results"></tbody>
+    </table>
+
+    <h2>Account balances</h2>
+    <table>
+      <thead><tr><th>Account</th><th>Balance</th></tr></thead>
+      <tbody id="accounts"></tbody>
+    </table>
+
+    <script>
+      const element = (id) => document.getElementById(id);
+
+      // textContent only: file contents must never be read as HTML.
+      function row(values, amountColumn) {
+        const tr = document.createElement('tr');
+        values.forEach((value, index) => {
+          const td = tr.insertCell();
+          td.textContent = value ?? '';
+          if (index === amountColumn) td.className = 'amount';
+        });
+        return tr;
+      }
+
+      function showAccounts(accounts) {
+        element('accounts').replaceChildren(
+          ...accounts.map((a) => row([a.accountNumber, a.balance], 1)),
+        );
+      }
+
+      function showResults(results) {
+        element('results').replaceChildren(
+          ...results.map((r) => {
+            const reason = [r.reason, r.detail].filter(Boolean).join(': ');
+            const tr = row([r.line, r.from, r.to, r.amount, r.status, reason], 3);
+            tr.className = r.status;
+            return tr;
+          }),
+        );
+      }
+
+      async function request(url, options) {
+        const response = await fetch(url, options);
+        const body = await response.json();
+        if (!response.ok) throw new Error(`${response.status}: ${body.message}`);
+        return body;
+      }
+
+      function onUpload(formId, url, show) {
+        element(formId).addEventListener('submit', async (event) => {
+          event.preventDefault();
+          element('message').textContent = 'Working...';
+          try {
+            const body = await request(url, { method: 'POST', body: new FormData(event.target) });
+            element('message').textContent = show(body);
+          } catch (error) {
+            element('message').textContent = error.message;
+          }
+        });
+      }
+
+      onUpload('balances-form', '/accounts/balances', (accounts) => {
+        showAccounts(accounts);
+        showResults([]);
+        return `Loaded ${accounts.length} accounts.`;
+      });
+
+      onUpload('transfers-form', '/transfers', ({ summary, results, accounts }) => {
+        showResults(results);
+        showAccounts(accounts);
+        return `Applied ${summary.applied} of ${summary.total} transfers, rejected ${summary.rejected}.`;
+      });
+
+      request('/accounts').then(showAccounts).catch((error) => {
+        element('message').textContent = error.message;
+      });
+    </script>
+  </body>
+</html>
