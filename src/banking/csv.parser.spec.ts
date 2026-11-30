@@ -1,4 +1,5 @@
-import { CsvError, CsvParser } from './csv.parser.js';
+import { CsvParser } from './csv.parser.js';
+import { Account } from './domain/account.js';
 import { Money } from './domain/money.js';
 import { Transfer } from './domain/transfer.js';
 
@@ -9,22 +10,24 @@ describe('CsvParser', () => {
 
   describe('parseBalances', () => {
     it('reads one account per line', () => {
-      const accounts = parser.parseBalances(
-        `${ALICE},5000.00\n${BOB},550.00\n`,
-      );
+      const rows = parser.parseBalances(`${ALICE},5000.00\n`);
 
-      expect(
-        accounts.map((a) => [a.accountNumber, a.balance.toString()]),
-      ).toEqual([
-        [ALICE, '5000.00'],
-        [BOB, '550.00'],
+      expect(rows).toEqual([
+        {
+          line: 1,
+          text: `${ALICE},5000.00`,
+          value: new Account(ALICE, Money.parse('5000.00')),
+        },
       ]);
     });
 
     it('accepts a BOM, Windows line endings, spaces and blank lines', () => {
       const csv = `﻿ ${ALICE} , 1.00 \r\n\r\n${BOB},2.00\r\n`;
 
-      expect(parser.parseBalances(csv)).toHaveLength(2);
+      const rows = parser.parseBalances(csv);
+
+      expect(rows).toHaveLength(2);
+      expect(rows.every((row) => 'value' in row)).toBe(true);
     });
 
     it.each([
@@ -32,12 +35,16 @@ describe('CsvParser', () => {
       ['an extra field', `${ALICE},1.00,x`, 'Expected 2 fields, got 3'],
       ['a short account number', '123,1.00', 'Invalid account number: "123"'],
       ['a negative balance', `${ALICE},-1.00`, 'Invalid amount: "-1.00"'],
-    ])('rejects the whole file for %s', (_, badLine, reason) => {
-      const csv = `${BOB},1.00\n${badLine}\n`;
+    ])('reports %s and still reads the others', (_, badLine, reason) => {
+      const csv = `${BOB},1.00\n${badLine}\n${ALICE},2.00`;
 
-      expect(() => parser.parseBalances(csv)).toThrow(
-        new CsvError(`Line 2: ${reason}`),
-      );
+      const rows = parser.parseBalances(csv);
+
+      expect(rows).toMatchObject([
+        { line: 1, value: { accountNumber: BOB } },
+        { line: 2, text: badLine, error: reason },
+        { line: 3, value: { accountNumber: ALICE } },
+      ]);
     });
   });
 
@@ -46,7 +53,11 @@ describe('CsvParser', () => {
       const rows = parser.parseTransfers(`${ALICE},${BOB},500.00\n`);
 
       expect(rows).toEqual([
-        { line: 1, transfer: new Transfer(ALICE, BOB, Money.parse('500.00')) },
+        {
+          line: 1,
+          text: `${ALICE},${BOB},500.00`,
+          value: new Transfer(ALICE, BOB, Money.parse('500.00')),
+        },
       ]);
     });
 
@@ -56,9 +67,9 @@ describe('CsvParser', () => {
       const rows = parser.parseTransfers(csv);
 
       expect(rows).toMatchObject([
-        { line: 1, transfer: { from: ALICE } },
+        { line: 1, value: { from: ALICE } },
         { line: 3, error: 'Invalid account number: "bad"' },
-        { line: 4, transfer: { from: BOB } },
+        { line: 4, value: { from: BOB } },
       ]);
     });
   });

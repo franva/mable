@@ -4,58 +4,51 @@ import { Money } from './domain/money.js';
 import { Transfer } from './domain/transfer.js';
 
 /** A CSV line that was understood, or the reason why it was not. */
-export type TransferRow =
-  { line: number; transfer: Transfer } | { line: number; error: string };
-
-interface CsvRow {
-  line: number;
-  fields: string[];
-}
+export type ParsedRow<T> = { line: number; text: string } & (
+  { value: T } | { error: string }
+);
 
 export class CsvError extends Error {}
 
 /**
  * Reads the two header-less CSV formats of the bank. Quoted fields are not
- * supported because neither format needs them.
+ * supported because neither format needs them. A bad line does not stop the
+ * other lines. Only a file without rows is an error.
  */
 @Injectable()
 export class CsvParser {
-  /** All or nothing: one bad line makes the whole file unusable. */
-  parseBalances(csv: string): Account[] {
-    return this.readRows(csv).map((row) => {
+  parseBalances(csv: string): ParsedRow<Account>[] {
+    return this.parseRows(csv, (fields) => this.toAccount(fields));
+  }
+
+  parseTransfers(csv: string): ParsedRow<Transfer>[] {
+    return this.parseRows(csv, (fields) => this.toTransfer(fields));
+  }
+
+  private parseRows<T>(
+    csv: string,
+    toValue: (fields: string[]) => T,
+  ): ParsedRow<T>[] {
+    return this.readLines(csv).map(({ line, text }) => {
       try {
-        return this.toAccount(row.fields);
+        const fields = text.split(',').map((field) => field.trim());
+        return { line, text, value: toValue(fields) };
       } catch (error) {
-        throw new CsvError(`Line ${row.line}: ${messageOf(error)}`);
+        return { line, text, error: messageOf(error) };
       }
     });
   }
 
-  /** Line by line: a bad line is reported and the others are still read. */
-  parseTransfers(csv: string): TransferRow[] {
-    return this.readRows(csv).map(({ line, fields }) => {
-      try {
-        return { line, transfer: this.toTransfer(fields) };
-      } catch (error) {
-        return { line, error: messageOf(error) };
-      }
-    });
-  }
-
-  private readRows(csv: string): CsvRow[] {
-    const rows = csv
+  private readLines(csv: string): { line: number; text: string }[] {
+    const lines = csv
       .replace(/^﻿/, '')
       .split(/\r?\n/)
       .map((text, index) => ({ line: index + 1, text: text.trim() }))
-      .filter(({ text }) => text !== '')
-      .map(({ line, text }) => ({
-        line,
-        fields: text.split(',').map((field) => field.trim()),
-      }));
-    if (rows.length === 0) {
+      .filter(({ text }) => text !== '');
+    if (lines.length === 0) {
       throw new CsvError('The file has no rows');
     }
-    return rows;
+    return lines;
   }
 
   private toAccount(fields: string[]): Account {

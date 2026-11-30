@@ -3,6 +3,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
   ParseFilePipe,
   Post,
   UploadedFile,
@@ -11,9 +12,12 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type {
   AccountView,
+  BalancesReport,
+  CsvFile,
   TransferReport,
 } from './banking-report.interface.js';
 import { BankingService } from './banking.service.js';
+import { CompanyIdPipe } from './company-id.pipe.js';
 
 const MAX_FILE_BYTES = 1024 * 1024;
 
@@ -25,29 +29,37 @@ const CsvUpload = () =>
     }),
   );
 
-@Controller()
+@Controller('companies/:companyId')
 export class BankingController {
   constructor(private readonly banking: BankingService) {}
 
   @Post('accounts/balances')
   @CsvUpload()
   loadBalances(
+    @Param('companyId', CompanyIdPipe) companyId: string,
     @UploadedFile(new ParseFilePipe()) file: Express.Multer.File,
-  ): AccountView[] {
-    return this.banking.loadBalances(file.buffer.toString('utf8'));
+  ): Promise<BalancesReport> {
+    return this.banking.loadBalances(companyId, toCsvFile(file));
   }
 
   @Get('accounts')
-  listAccounts(): AccountView[] {
-    return this.banking.listAccounts();
+  listAccounts(
+    @Param('companyId', CompanyIdPipe) companyId: string,
+  ): AccountView[] {
+    return this.banking.listAccounts(companyId);
   }
 
   @Post('transfers')
   @HttpCode(HttpStatus.OK)
   @CsvUpload()
   processTransfers(
+    @Param('companyId', CompanyIdPipe) companyId: string,
     @UploadedFile(new ParseFilePipe()) file: Express.Multer.File,
-  ): TransferReport {
-    return this.banking.processTransfers(file.buffer.toString('utf8'));
+  ): Promise<TransferReport> {
+    return this.banking.processTransfers(companyId, toCsvFile(file));
   }
+}
+
+function toCsvFile({ originalname, buffer }: Express.Multer.File): CsvFile {
+  return { name: originalname, content: buffer.toString('utf8') };
 }

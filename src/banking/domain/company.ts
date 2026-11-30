@@ -1,7 +1,8 @@
 import { Account } from './account.js';
 import { Transfer } from './transfer.js';
 
-export type RejectionReason =
+/** Why a transfer cannot be applied. */
+export type TransferRejection =
   | 'UNKNOWN_SOURCE_ACCOUNT'
   | 'UNKNOWN_DESTINATION_ACCOUNT'
   | 'SAME_ACCOUNT'
@@ -15,27 +16,39 @@ export class DuplicateAccountError extends Error {
   }
 }
 
-/** The accounts of a single company and the rules for moving money. */
-export class Bank {
-  private readonly accountsByNumber = new Map<string, Account>();
+/**
+ * A company that uses the bank: its accounts, the rules for moving money
+ * between them, and the files that it processed.
+ */
+export class Company {
+  private accountsByNumber = new Map<string, Account>();
+  private readonly processedFiles = new Set<string>();
 
-  constructor(accounts: readonly Account[]) {
-    for (const account of accounts) {
-      this.open(account);
-    }
-  }
+  constructor(readonly id: string) {}
 
   get accounts(): Account[] {
     return [...this.accountsByNumber.values()];
   }
 
+  /** Replaces all accounts. Changes nothing if two have the same number. */
+  replaceAccounts(accounts: readonly Account[]): void {
+    const replacement = new Map<string, Account>();
+    for (const account of accounts) {
+      if (replacement.has(account.accountNumber)) {
+        throw new DuplicateAccountError(account.accountNumber);
+      }
+      replacement.set(account.accountNumber, account);
+    }
+    this.accountsByNumber = replacement;
+  }
+
   /**
    * Applies a transfer completely or not at all.
    * Returns why it was rejected, or undefined when it was applied.
-   * 
-   * When with DB, we can do the changes in a transaction, and rollback if any of the checks fail.
+   *
+   * With a database, the two changes must be in one transaction.
    */
-  execute({ from, to, amount }: Transfer): RejectionReason | undefined {
+  execute({ from, to, amount }: Transfer): TransferRejection | undefined {
     const source = this.accountsByNumber.get(from);
     const destination = this.accountsByNumber.get(to);
     if (!source) return 'UNKNOWN_SOURCE_ACCOUNT';
@@ -50,10 +63,11 @@ export class Bank {
     return undefined;
   }
 
-  private open(account: Account): void {
-    if (this.accountsByNumber.has(account.accountNumber)) {
-      throw new DuplicateAccountError(account.accountNumber);
-    }
-    this.accountsByNumber.set(account.accountNumber, account);
+  hasProcessed(fileHash: string): boolean {
+    return this.processedFiles.has(fileHash);
+  }
+
+  recordProcessed(fileHash: string): void {
+    this.processedFiles.add(fileHash);
   }
 }

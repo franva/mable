@@ -17,6 +17,12 @@
   <body>
     <h1>Banking test page</h1>
 
+    <p>
+      <label>Company ID
+        <input id="company" value="alpha-sales" required maxlength="50" pattern="[a-z0-9]+(-[a-z0-9]+)*" />
+      </label>
+    </p>
+
     <form id="balances-form">
       <label>1. Account balances CSV <input type="file" name="file" accept=".csv" required /></label>
       <button>Load balances</button>
@@ -29,10 +35,10 @@
 
     <p id="message" role="status"></p>
 
-    <h2>Transfer results</h2>
+    <h2>File results</h2>
     <table>
       <thead>
-        <tr><th>Line</th><th>From</th><th>To</th><th>Amount</th><th>Status</th><th>Reason</th></tr>
+        <tr><th>Line</th><th>Row</th><th>Status</th><th>Reason</th></tr>
       </thead>
       <tbody id="results"></tbody>
     </table>
@@ -66,9 +72,10 @@
       function showResults(results) {
         element('results').replaceChildren(
           ...results.map((r) => {
+            const status = r.status ?? 'rejected';
             const reason = [r.reason, r.detail].filter(Boolean).join(': ');
-            const tr = row([r.line, r.from, r.to, r.amount, r.status, reason], 3);
-            tr.className = r.status;
+            const tr = row([r.line, r.text, status, reason]);
+            tr.className = status;
             return tr;
           }),
         );
@@ -81,12 +88,19 @@
         return body;
       }
 
-      function onUpload(formId, url, show) {
+      const companyUrl = (path) =>
+        `/companies/${encodeURIComponent(element('company').value)}/${path}`;
+
+      const reportNote = (path) => (path ? ` Error report: ${path}` : '');
+
+      function onUpload(formId, path, show) {
         element(formId).addEventListener('submit', async (event) => {
           event.preventDefault();
+          if (!element('company').reportValidity()) return;
           element('message').textContent = 'Working...';
+          showResults([]);
           try {
-            const body = await request(url, { method: 'POST', body: new FormData(event.target) });
+            const body = await request(companyUrl(path), { method: 'POST', body: new FormData(event.target) });
             element('message').textContent = show(body);
           } catch (error) {
             element('message').textContent = error.message;
@@ -94,21 +108,32 @@
         });
       }
 
-      onUpload('balances-form', '/accounts/balances', (accounts) => {
-        showAccounts(accounts);
+      async function showCompany() {
+        element('message').textContent = '';
         showResults([]);
-        return `Loaded ${accounts.length} accounts.`;
+        showAccounts([]);
+        if (!element('company').reportValidity()) return;
+        try {
+          showAccounts(await request(companyUrl('accounts')));
+        } catch (error) {
+          element('message').textContent = error.message;
+        }
+      }
+
+      onUpload('balances-form', 'accounts/balances', ({ summary, rejected, accounts, errorReport }) => {
+        showResults(rejected);
+        showAccounts(accounts);
+        return `Loaded ${summary.loaded} of ${summary.total} accounts, rejected ${summary.rejected}.${reportNote(errorReport)}`;
       });
 
-      onUpload('transfers-form', '/transfers', ({ summary, results, accounts }) => {
+      onUpload('transfers-form', 'transfers', ({ summary, results, accounts, errorReport }) => {
         showResults(results);
         showAccounts(accounts);
-        return `Applied ${summary.applied} of ${summary.total} transfers, rejected ${summary.rejected}.`;
+        return `Applied ${summary.applied} of ${summary.total} transfers, rejected ${summary.rejected}.${reportNote(errorReport)}`;
       });
 
-      request('/accounts').then(showAccounts).catch((error) => {
-        element('message').textContent = error.message;
-      });
+      element('company').addEventListener('change', showCompany);
+      showCompany();
     </script>
   </body>
 </html>

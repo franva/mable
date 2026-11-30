@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -5,46 +6,127 @@ import {
 } from '@nestjs/common';
 import {
   AccountView,
+  BalancesReport,
+  CsvFile,
+  RejectedRow,
   TransferReport,
   TransferResult,
 } from './banking-report.interface.js';
-import { CsvError, CsvParser, TransferRow } from './csv.parser.js';
+import { CompanyRepository } from './company.repository.js';
+import { CsvError, CsvParser, ParsedRow } from './csv.parser.js';
 import { Account } from './domain/account.js';
-import { Bank, DuplicateAccountError } from './domain/bank.js';
+import { Company } from './domain/company.js';
+import { Transfer } from './domain/transfer.js';
+import { ErrorReportWriter } from './error-report.writer.js';
 
-/** Holds the company's bank in memory and runs the CSV files against it. */
+/**
+ * Runs the CSV files against a company. It holds no data of its own: the
+ * repository stores the companies.
+ *
+ * Each upload checks for a duplicate file, changes the company and records the
+ * hash before its first `await`. Thus two uploads of one file cannot both pass.
+ */
 @Injectable()
 export class BankingService {
-  private bank?: Bank;
+  constructor(
+    private readonly companies: CompanyRepository,
+    private readonly parser: CsvParser,
+    private readonly errorReports: ErrorReportWriter,
+  ) {}
 
-  constructor(private readonly parser: CsvParser) {}
+  /**
+   * Replaces all accounts of the company with the valid rows of the file.
+   * A file without a valid row changes nothing.
+   */
+  async loadBalances(
+    companyId: string,
+    file: CsvFile,
+  ): Promise<BalancesReport> {
+    const company = this.companies.find(companyId) ?? new Company(companyId);
+    const hash = hashOf(file.content);
+    rejectDuplicate(company, hash);
 
-  /** Replaces all accounts. A rejected file leaves the current ones alone. */
-  loadBalances(csv: string): AccountView[] {
-    this.bank = asBadRequest(() => new Bank(this.parser.parseBalances(csv)));
-    return this.listAccounts();
-  }
+    const rows = asBadRequest(() => this.parser.parseBalances(file.content));
+    const { accounts, rejected } = selectAccounts(rows);
+    if (accounts.length === 0) {
+      const errorReport = await this.errorReports.write(
+        companyId,
+        file.name,
+        rejected,
+      );
+      throw new BadRequestException(noValidAccounts(errorReport));
+    }
 
-  listAccounts(): AccountView[] {
-    return this.bank?.accounts.map(toAccountView) ?? [];
-  }
+    company.replaceAccounts(accounts);
+    company.recordProcessed(hash);
+    this.companies.save(company);
+    // Copy the balances now: a later request can change them during the write.
+    const views = company.accounts.map(toAccountView);
 
-  processTransfers(csv: string): TransferReport {
-    const bank = this.requireBank();
-    const rows = asBadRequest(() => this.parser.parseTransfers(csv));
-    const results = rows.map((row) => applyRow(bank, row));
+    const errorReport = await this.errorReports.write(
+      companyId,
+      file.name,
+      rejected,
+    );
     return {
-      summary: summarize(results),
-      results,
-      accounts: this.listAccounts(),
+      summary: {
+        total: rows.length,
+        loaded: views.length,
+        rejected: rejected.length,
+      },
+      rejected,
+      accounts: views,
+      errorReport,
     };
   }
 
-  private requireBank(): Bank {
-    if (!this.bank) {
+  listAccounts(companyId: string): AccountView[] {
+    return this.companies.find(companyId)?.accounts.map(toAccountView) ?? [];
+  }
+
+  async processTransfers(
+    companyId: string,
+    file: CsvFile,
+  ): Promise<TransferReport> {
+    const company = this.requireCompany(companyId);
+    const hash = hashOf(file.content);
+    rejectDuplicate(company, hash);
+
+    const rows = asBadRequest(() => this.parser.parseTransfers(file.content));
+    const results = rows.map((row) => applyRow(company, row));
+    const summary = summarize(results);
+    // A file that applied nothing is safe to send again, so do not record it.
+    if (summary.applied > 0) {
+      company.recordProcessed(hash);
+      this.companies.save(company);
+    }
+    const accounts = company.accounts.map(toAccountView);
+
+    const errorReport = await this.errorReports.write(
+      companyId,
+      file.name,
+      results.filter(isRejected),
+    );
+    return { summary, results, accounts, errorReport };
+  }
+
+  private requireCompany(companyId: string): Company {
+    const company = this.companies.find(companyId);
+    if (!company) {
       throw new ConflictException('Load the account balances first');
     }
-    return this.bank;
+    return company;
+  }
+}
+
+/** "Same file" means the same content. The file name is not important. */
+function hashOf(content: string): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+function rejectDuplicate(company: Company, hash: string): void {
+  if (company.hasProcessed(hash)) {
+    throw new ConflictException('This file was already processed');
   }
 }
 
@@ -53,22 +135,51 @@ function asBadRequest<T>(read: () => T): T {
   try {
     return read();
   } catch (error) {
-    if (error instanceof CsvError || error instanceof DuplicateAccountError) {
+    if (error instanceof CsvError) {
       throw new BadRequestException(error.message);
     }
     throw error;
   }
 }
 
-function applyRow(bank: Bank, row: TransferRow): TransferResult {
-  if ('error' in row) {
-    const { line, error } = row;
-    return { line, status: 'rejected', reason: 'INVALID_ROW', detail: error };
+/** Takes one account from each good row. The first of two equal numbers wins. */
+function selectAccounts(rows: ParsedRow<Account>[]) {
+  const accounts = new Map<string, Account>();
+  const rejected: RejectedRow[] = [];
+  for (const row of rows) {
+    const { line, text } = row;
+    if ('error' in row) {
+      rejected.push({ line, text, reason: 'INVALID_ROW', detail: row.error });
+    } else if (accounts.has(row.value.accountNumber)) {
+      rejected.push({ line, text, reason: 'DUPLICATE_ACCOUNT' });
+    } else {
+      accounts.set(row.value.accountNumber, row.value);
+    }
   }
-  const { from, to, amount } = row.transfer;
-  const reason = bank.execute(row.transfer);
+  return { accounts: [...accounts.values()], rejected };
+}
+
+function noValidAccounts(errorReport: string | undefined): string {
+  const message = 'The file has no valid account rows';
+  return errorReport ? `${message}. See ${errorReport}` : message;
+}
+
+function applyRow(company: Company, row: ParsedRow<Transfer>): TransferResult {
+  const { line, text } = row;
+  if ('error' in row) {
+    return {
+      line,
+      text,
+      status: 'rejected',
+      reason: 'INVALID_ROW',
+      detail: row.error,
+    };
+  }
+  const { from, to, amount } = row.value;
+  const reason = company.execute(row.value);
   return {
-    line: row.line,
+    line,
+    text,
     status: reason ? 'rejected' : 'applied',
     from,
     to,
@@ -77,12 +188,18 @@ function applyRow(bank: Bank, row: TransferRow): TransferResult {
   };
 }
 
+function isRejected(
+  result: TransferResult,
+): result is TransferResult & RejectedRow {
+  return result.status === 'rejected';
+}
+
 function summarize(results: TransferResult[]): TransferReport['summary'] {
-  const applied = results.filter(({ status }) => status === 'applied').length;
+  const rejected = results.filter(isRejected).length;
   return {
     total: results.length,
-    applied,
-    rejected: results.length - applied,
+    applied: results.length - rejected,
+    rejected,
   };
 }
 
