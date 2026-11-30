@@ -15,7 +15,8 @@ npm install
 npm run start:dev
 ```
 
-Open <http://localhost:3000> and upload `mable_account_balances.csv`, then `mable_transactions.csv`. Set the `PORT` environment variable to use another port.
+Open <http://localhost:3000> and upload `mable_account_balances.csv`, then click `Load balances`, then upload `mable_transactions.csv`, then click `Process transfers`. 
+Set the `PORT` environment variable to use another port.
 
 The same from a terminal (use `curl.exe` in Windows PowerShell):
 
@@ -24,16 +25,6 @@ curl -F "file=@mable_account_balances.csv" http://localhost:3000/accounts/balanc
 curl -F "file=@mable_transactions.csv" http://localhost:3000/transfers
 curl http://localhost:3000/accounts
 ```
-
-Expected balances after the example files:
-
-| Account          |  Balance |
-| ---------------- | -------: |
-| 1111234522226789 |  4820.50 |
-| 1111234522221234 |  9974.40 |
-| 2222123433331212 |  1550.00 |
-| 1212343433335665 |  1725.60 |
-| 3212343433335755 | 48679.50 |
 
 ## Test it
 
